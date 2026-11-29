@@ -17,13 +17,16 @@ import urllib.error
 import urllib.request
 
 # ===== SOZLAMALAR (shu yerni o'zgartirsangiz bo'ladi) =====
-# (postdagi nomi, Coupang'da qidiriladigan so'z — koreyscha)
+# (postdagi nomi, Coupang'da qidiriladigan so'zlar — koreyscha).
+# Har kuni har bo'limdan navbatdagi bitta so'z olinadi, shuning uchun mahsulotlar almashib turadi.
 KEYWORDS = [
-    ("🛢 Avto moy", "엔진오일"),
-    ("🔧 Avto ehtiyot qismlar", "자동차 부품"),
-    ("👕 Brend kiyim", "나이키 의류"),
-    ("👟 Oyoq kiyim", "운동화"),
+    ("🛢 Avto moy", ["엔진오일", "합성 엔진오일", "엔진오일 5W30", "미션오일", "디젤 엔진오일"]),
+    ("🔧 Avto ehtiyot qismlar", ["자동차 부품", "와이퍼", "자동차 배터리", "에어필터", "브레이크 패드", "자동차 전구"]),
+    ("👕 Brend kiyim", ["나이키 의류", "아디다스 의류", "노스페이스", "뉴발란스 의류", "푸마 의류", "언더아머"]),
+    ("👟 Oyoq kiyim", ["운동화", "나이키 운동화", "아디다스 운동화", "뉴발란스 운동화", "러닝화", "스니커즈"]),
 ]
+REPEAT_DAYS = 14          # bir mahsulot shuncha kun ichida qayta yuborilmaydi
+HISTORY_PATH = "data/posted.json"
 PER_KEYWORD = 12          # har bir so'zdan nechta mahsulot olinadi (bepul $5 limit uchun)
 SLOTS = {"morning": 5, "noon": 10, "evening": 5}   # 08:00, 12:00, 18:00
 POOL_PATH = "data/pool.json"
@@ -202,10 +205,16 @@ def normalize(item):
     return out
 
 
-def collect(token):
+def keywords_for(day):
+    """Shu kun uchun har bo'limdan bitta so'z: [(nomi, so'z), ...]."""
+    n = datetime.date.fromisoformat(day).toordinal()
+    return [(label, kws[n % len(kws)]) for label, kws in KEYWORDS]
+
+
+def collect(token, day=None):
     """Har bir kalit so'z bo'yicha qidiradi; {nomi: [mahsulotlar]} qaytaradi."""
     by_cat, errors = {}, []
-    for label, keyword in KEYWORDS:
+    for label, keyword in keywords_for(day or today_kst()):
         try:
             items = fetch_keyword(token, keyword)
         except Exception as e:
@@ -223,14 +232,40 @@ def collect(token):
 
 
 def _key(item):
-    return item.get("productId") or item.get("url") or item.get("title")
+    pid = item.get("productId") or item.get("id")
+    if pid:
+        return str(pid)
+    url = str(item.get("url") or "").split("?")[0]
+    return url or str(item.get("title") or "")
 
 
-def build_queue(by_cat, total=TOTAL):
-    """Har bo'limdan navbatma-navbat eng katta chegirmani oladi (aralash), takrorsiz."""
+def load_history(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def recent_keys(hist, today, days=REPEAT_DAYS):
+    cutoff = (datetime.date.fromisoformat(today) - datetime.timedelta(days=days)).isoformat()
+    return {k for k, d in hist.items() if isinstance(d, str) and d > cutoff}
+
+
+def save_history(path, hist, today, days=REPEAT_DAYS):
+    keep = recent_keys(hist, today, days)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({k: hist[k] for k in sorted(keep)}, f, ensure_ascii=False, indent=1)
+
+
+def build_queue(by_cat, total=TOTAL, exclude=frozenset()):
+    """Har bo'limdan navbatma-navbat eng katta chegirmani oladi (aralash), takrorsiz.
+    exclude — yaqinda yuborilgan mahsulotlar kaliti, ular tashlab ketiladi."""
     lists = [[i for i in pick_top(items, len(items)) if _discount(i) > 0]
              for items in by_cat.values()]
-    queue, seen = [], set()
+    queue, seen = [], set(exclude)
     while len(queue) < total and any(lists):
         for lst in lists:
             while lst:
@@ -312,6 +347,7 @@ def main(argv=None):
                         help="morning=08:00, noon=12:00, evening=18:00")
     parser.add_argument("--dry-run", action="store_true", help="faqat ko'rsatadi, yubormaydi")
     parser.add_argument("--pool", default=POOL_PATH)
+    parser.add_argument("--history", default=HISTORY_PATH)
     args = parser.parse_args(argv)
 
     apify = os.environ.get("APIFY_TOKEN", "").strip()
@@ -326,11 +362,12 @@ def main(argv=None):
         return 1
 
     today = today_kst()
+    history = load_history(args.history)
     pool = load_pool(args.pool)
     if args.slot == "morning" or not pool or pool.get("date") != today:
         print("Coupang'dan bugungi chegirmalar qidirilmoqda...")
         try:
-            queue = build_queue(collect(apify))
+            queue = build_queue(collect(apify, today), exclude=recent_keys(history, today))
         except Exception as e:
             print(f"XATO: Apify'dan ma'lumot olinmadi: {e}")
             return 1
@@ -356,9 +393,11 @@ def main(argv=None):
         print(f"{i}/{len(take)} yuborilmoqda...")
         if send_item(bot, chat, item):
             sent += 1
+            history[_key(item)] = today
         if i < len(take):
             time.sleep(PAUSE_SECONDS)
     save_pool(args.pool, today, rest)
+    save_history(args.history, history, today)
     print(f"Tayyor: {sent}/{len(take)} ta post yuborildi. Keyingi vaqtlar uchun {len(rest)} ta qoldi.")
     return 0 if sent else 1
 

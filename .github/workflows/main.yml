@@ -2,9 +2,9 @@ name: Kunlik chegirmalar
 
 on:
   schedule:
-    - cron: "0 23 * * *"   # 08:00 Koreya — 5 ta
-    - cron: "0 3 * * *"    # 12:00 Koreya — 10 ta
-    - cron: "0 9 * * *"    # 18:00 Koreya — 5 ta
+    - cron: "50 22 * * *"  # ~08:00 Koreya — 5 ta (GitHub kechikishi hisobga olingan)
+    - cron: "50 2 * * *"   # ~12:00 Koreya — 10 ta
+    - cron: "50 8 * * *"   # ~18:00 Koreya — 5 ta
   workflow_dispatch:
     inputs:
       slot:
@@ -35,9 +35,9 @@ jobs:
           MANUAL_SLOT: ${{ inputs.slot }}
         run: |
           case "$SCHEDULE" in
-            "0 23 * * *") SLOT=morning ;;
-            "0 3 * * *")  SLOT=noon ;;
-            "0 9 * * *")  SLOT=evening ;;
+            "50 22 * * *") SLOT=morning ;;
+            "50 2 * * *")  SLOT=noon ;;
+            "50 8 * * *")  SLOT=evening ;;
             *)            SLOT="${MANUAL_SLOT:-morning}" ;;
           esac
           echo "Vaqt: $SLOT"
@@ -48,7 +48,7 @@ jobs:
           if [ -f data/pool.json ]; then
             git config user.name "chegirma-bot"
             git config user.email "bot@users.noreply.github.com"
-            git add data/pool.json
+            git add data/
             git diff --cached --quiet || git commit -m "Chegirmalar ro'yxati yangilandi"
             git push || echo "Saqlab bo'lmadi"
           fi

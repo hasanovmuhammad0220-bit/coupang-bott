@@ -54,13 +54,13 @@ class ApifyRetryTests(unittest.TestCase):
     def test_408_retried_once(self):
         with mock.patch.object(coupang_bot, "_post_json",
                                side_effect=[HttpError(408, "timeout"), [{"title": "x"}]]) as p:
-            self.assertEqual(coupang_bot.fetch_goldbox("tok"), [{"title": "x"}])
+            self.assertEqual(coupang_bot.fetch_keyword("tok", "엔진오일"), [{"title": "x"}])
         self.assertEqual(p.call_count, 2)
         self.assertGreater(p.call_args.kwargs["timeout"], 300)
 
     def test_bearer_header_used(self):
         with mock.patch.object(coupang_bot, "_post_json", return_value=[]) as p:
-            coupang_bot.fetch_goldbox("tok")
+            coupang_bot.fetch_keyword("tok", "엔진오일")
         self.assertEqual(p.call_args.kwargs["headers"], {"Authorization": "Bearer tok"})
 
 

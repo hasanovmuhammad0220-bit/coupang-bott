@@ -1,17 +1,19 @@
 name: Kunlik chegirmalar
 
+# GitHub jadvali ba'zan soatlab kechikadi, shuning uchun bot 07–21 (Koreya)
+# oralig'ida har 30 daqiqada uyg'onadi va o'zi hal qiladi: 08:00 (5 ta),
+# 12:00 (10 ta), 18:00 (5 ta) vaqti kelgan bo'lsa va hali yuborilmagan bo'lsa — yuboradi.
+# 3 soatdan ko'p kechikkan vaqt o'tkazib yuboriladi (kechasi post tushmaydi).
 on:
   schedule:
-    - cron: "50 22 * * *"  # ~08:00 Koreya — 5 ta (GitHub kechikishi hisobga olingan)
-    - cron: "50 2 * * *"   # ~12:00 Koreya — 10 ta
-    - cron: "50 8 * * *"   # ~18:00 Koreya — 5 ta
+    - cron: "7,37 22,23,0-12 * * *"
   workflow_dispatch:
     inputs:
       slot:
-        description: "Qaysi vaqt (morning=08, noon=12, evening=18)"
+        description: "auto = hozirgi vaqtga qarab; yoki aniq vaqt (morning=08, noon=12, evening=18)"
         type: choice
-        options: [morning, noon, evening]
-        default: morning
+        options: [auto, morning, noon, evening]
+        default: auto
 
 permissions:
   contents: write
@@ -31,17 +33,8 @@ jobs:
           APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          SCHEDULE: ${{ github.event.schedule }}
           MANUAL_SLOT: ${{ inputs.slot }}
-        run: |
-          case "$SCHEDULE" in
-            "50 22 * * *") SLOT=morning ;;
-            "50 2 * * *")  SLOT=noon ;;
-            "50 8 * * *")  SLOT=evening ;;
-            *)            SLOT="${MANUAL_SLOT:-morning}" ;;
-          esac
-          echo "Vaqt: $SLOT"
-          python3 bot/coupang_bot.py --slot "$SLOT"
+        run: python3 bot/coupang_bot.py --slot "${MANUAL_SLOT:-auto}"
       - name: Qolgan mahsulotlarni saqlash
         if: always()
         run: |

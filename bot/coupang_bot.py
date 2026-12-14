@@ -19,16 +19,24 @@ import urllib.request
 # ===== SOZLAMALAR (shu yerni o'zgartirsangiz bo'ladi) =====
 # (postdagi nomi, Coupang'da qidiriladigan so'zlar — koreyscha).
 # Har kuni har bo'limdan navbatdagi bitta so'z olinadi, shuning uchun mahsulotlar almashib turadi.
+# So'zlar ko'p bo'lsa, bir xil qidiruv kamroq qaytadi va yangi mahsulotlar ko'proq chiqadi.
 KEYWORDS = [
-    ("🛢 Avto moy", ["엔진오일", "합성 엔진오일", "엔진오일 5W30", "미션오일", "디젤 엔진오일"]),
-    ("🔧 Avto ehtiyot qismlar", ["자동차 부품", "와이퍼", "자동차 배터리", "에어필터", "브레이크 패드", "자동차 전구"]),
-    ("👕 Brend kiyim", ["나이키 의류", "아디다스 의류", "노스페이스", "뉴발란스 의류", "푸마 의류", "언더아머"]),
-    ("👟 Oyoq kiyim", ["운동화", "나이키 운동화", "아디다스 운동화", "뉴발란스 운동화", "러닝화", "스니커즈"]),
+    ("🛢 Avto moy", ["엔진오일", "합성 엔진오일", "엔진오일 5W30", "미션오일", "디젤 엔진오일",
+                    "엔진오일 0W20", "가솔린 엔진오일", "모빌원 엔진오일", "쉘 엔진오일", "캐스트롤 엔진오일"]),
+    ("🔧 Avto ehtiyot qismlar", ["자동차 부품", "와이퍼", "자동차 배터리", "에어필터", "브레이크 패드",
+                                "자동차 전구", "차량용 에어컨 필터", "오일필터", "점화플러그", "자동차 LED 전구"]),
+    ("👕 Brend kiyim", ["나이키 의류", "아디다스 의류", "노스페이스", "뉴발란스 의류", "푸마 의류",
+                       "언더아머", "나이키 후드티", "아디다스 트레이닝복", "노스페이스 패딩", "리복 의류"]),
+    ("👟 Oyoq kiyim", ["운동화", "나이키 운동화", "아디다스 운동화", "뉴발란스 운동화", "러닝화",
+                      "스니커즈", "컨버스", "반스 운동화", "아식스 운동화", "푸마 운동화"]),
 ]
-REPEAT_DAYS = 14          # bir mahsulot shuncha kun ichida qayta yuborilmaydi
+REPEAT_DAYS = 10          # bir mahsulot shuncha kun ichida qayta yuborilmaydi
 HISTORY_PATH = "data/posted.json"
 PER_KEYWORD = 12          # har bir so'zdan nechta mahsulot olinadi (bepul $5 limit uchun)
 SLOTS = {"morning": 5, "noon": 10, "evening": 5}   # 08:00, 12:00, 18:00
+SLOT_HOURS = {"morning": 8, "noon": 12, "evening": 18}  # Koreya vaqti
+LATE_LIMIT_HOURS = 3      # GitHub shundan ko'p kechiksa, o'sha vaqt o'tkazib yuboriladi
+MAX_FETCH_ATTEMPTS = 3    # Apify ishlamasa, kuniga shuncha martadan ko'p urinmaydi
 POOL_PATH = "data/pool.json"
 # ===========================================================
 TOTAL = sum(SLOTS.values())
@@ -279,8 +287,26 @@ def build_queue(by_cat, total=TOTAL, exclude=frozenset()):
     return queue
 
 
+KST = datetime.timezone(datetime.timedelta(hours=9))
+
+
+def now_kst():
+    return datetime.datetime.now(KST)
+
+
 def today_kst():
-    return datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).date().isoformat()
+    return now_kst().date().isoformat()
+
+
+def due_slot(now):
+    """Hozir qaysi post vaqti: soati kelgan va LATE_LIMIT_HOURS dan ko'p o'tmagan vaqt.
+    Hech biri bo'lmasa — None (masalan, kechasi)."""
+    best = None
+    for slot, hour in sorted(SLOT_HOURS.items(), key=lambda kv: kv[1]):
+        start = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+        if start <= now < start + datetime.timedelta(hours=LATE_LIMIT_HOURS):
+            best = slot
+    return best
 
 
 def load_pool(path):
@@ -294,10 +320,13 @@ def load_pool(path):
     return None
 
 
-def save_pool(path, date, queue):
+def save_pool(path, date, queue, done=(), fetch_attempts=0, fetched=True):
+    """fetched=False — bugun Apify'dan ma'lumot hali olinmagan (keyingi safar yana uriniladi)."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    data = {"date": date, "fetched": fetched, "done": list(done),
+            "fetch_attempts": fetch_attempts, "queue": queue}
     with open(path, "w", encoding="utf-8") as f:
-        json.dump({"date": date, "queue": queue}, f, ensure_ascii=False, indent=1)
+        json.dump(data, f, ensure_ascii=False, indent=1)
 
 
 def tg_call(bot_token, method, payload):
@@ -343,12 +372,37 @@ def send_item(bot_token, chat_id, item):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Coupang chegirmalar → Telegram")
-    parser.add_argument("--slot", choices=list(SLOTS), required=True,
-                        help="morning=08:00, noon=12:00, evening=18:00")
+    parser.add_argument("--slot", choices=["auto", *SLOTS], default="auto",
+                        help="auto=hozirgi vaqtga qarab; morning=08:00, noon=12:00, evening=18:00")
     parser.add_argument("--dry-run", action="store_true", help="faqat ko'rsatadi, yubormaydi")
     parser.add_argument("--pool", default=POOL_PATH)
     parser.add_argument("--history", default=HISTORY_PATH)
     args = parser.parse_args(argv)
+
+    if os.environ.get("GITHUB_EVENT_NAME") == "schedule":
+        args.slot = "auto"   # jadval bo'yicha ishga tushganda vaqtni doim bot o'zi aniqlaydi
+    now = now_kst()
+    today = now.date().isoformat()
+    slot = args.slot
+    if slot == "auto":
+        slot = due_slot(now)
+        if slot is None:
+            print(f"Hozir ({now:%H:%M} Koreya) post vaqti emas.")
+            return 0
+
+    pool = load_pool(args.pool)
+    if pool and pool.get("date") == today:
+        done = list(pool.get("done") or [])
+        attempts = int(pool.get("fetch_attempts") or 0)
+        fetched = pool.get("fetched") is True   # eski formatdagi fayl — qayta qidiriladi
+        queue = pool["queue"] if fetched else None
+    else:
+        done, attempts, queue = [], 0, None
+
+    if args.slot == "auto" and slot in done:
+        print(f"'{slot}' vaqti bugun allaqachon yuborilgan.")
+        return 0
+    print(f"Vaqt: {slot} ({now:%H:%M} Koreya)")
 
     apify = os.environ.get("APIFY_TOKEN", "").strip()
     bot = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
@@ -361,26 +415,33 @@ def main(argv=None):
         print("XATO: GitHub Secrets'da yo'q: " + ", ".join(missing))
         return 1
 
-    today = today_kst()
     history = load_history(args.history)
-    pool = load_pool(args.pool)
-    if args.slot == "morning" or not pool or pool.get("date") != today:
+    if queue is None:
+        # bugun hali qidirilmagan (yoki avvalgi urinish xato bo'lgan)
+        if attempts >= MAX_FETCH_ATTEMPTS:
+            print(f"Apify bugun {attempts} marta ishlamadi, ertaga qayta uriniladi.")
+            return 0  # xato xati har 30 daqiqada kelavermasligi uchun
         print("Coupang'dan bugungi chegirmalar qidirilmoqda...")
+        attempts += 1
         try:
             queue = build_queue(collect(apify, today), exclude=recent_keys(history, today))
         except Exception as e:
             print(f"XATO: Apify'dan ma'lumot olinmadi: {e}")
+            if not args.dry_run:
+                save_pool(args.pool, today, [], done, attempts, fetched=False)
             return 1
         print(f"Bugun uchun {len(queue)} ta chegirmali mahsulot tanlandi.")
         if not queue:
             print("XATO: bugun chegirmali mahsulot topilmadi, hech narsa yuborilmadi.")
+            if not args.dry_run:
+                save_pool(args.pool, today, [], done + [slot], attempts)
             return 1
-    else:
-        queue = pool["queue"]
 
-    take, rest = queue[: SLOTS[args.slot]], queue[SLOTS[args.slot]:]
+    take, rest = queue[: SLOTS[slot]], queue[SLOTS[slot]:]
     if not take:
         print("Bugungi chegirmalar tugadi, bu safar yuboriladigan narsa yo'q.")
+        if not args.dry_run and slot not in done:
+            save_pool(args.pool, today, [], done + [slot], attempts)
         return 0
 
     if args.dry_run:
@@ -396,7 +457,9 @@ def main(argv=None):
             history[_key(item)] = today
         if i < len(take):
             time.sleep(PAUSE_SECONDS)
-    save_pool(args.pool, today, rest)
+    if slot not in done:
+        done.append(slot)
+    save_pool(args.pool, today, rest, done, attempts)
     save_history(args.history, history, today)
     print(f"Tayyor: {sent}/{len(take)} ta post yuborildi. Keyingi vaqtlar uchun {len(rest)} ta qoldi.")
     return 0 if sent else 1

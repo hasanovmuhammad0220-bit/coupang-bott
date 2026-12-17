@@ -1,11 +1,7 @@
 {
- "date": "2026-12-16",
- "fetched": true,
- "done": [
-  "morning",
-  "noon",
-  "evening"
- ],
+ "date": "2026-12-17",
+ "fetched": false,
+ "done": [],
  "fetch_attempts": 1,
  "queue": []
 }

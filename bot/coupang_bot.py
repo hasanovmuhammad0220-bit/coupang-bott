@@ -36,7 +36,7 @@ PER_KEYWORD = 12          # har bir so'zdan nechta mahsulot olinadi (bepul $5 li
 SLOTS = {"morning": 5, "noon": 10, "evening": 5}   # 08:00, 12:00, 18:00
 SLOT_HOURS = {"morning": 8, "noon": 12, "evening": 18}  # Koreya vaqti
 LATE_LIMIT_HOURS = 3      # GitHub shundan ko'p kechiksa, o'sha vaqt o'tkazib yuboriladi
-MAX_FETCH_ATTEMPTS = 3    # Apify ishlamasa, kuniga shuncha martadan ko'p urinmaydi
+MAX_FETCH_ATTEMPTS = 8    # Apify ishlamasa, kuniga shuncha martadan ko'p urinmaydi
 POOL_PATH = "data/pool.json"
 # ===========================================================
 TOTAL = sum(SLOTS.values())
@@ -44,6 +44,11 @@ PAUSE_SECONDS = 4
 # timeout=280: dastur 300 s lik kutish chegarasidan oldin to'xtab, topganini qaytaradi
 APIFY_URL = (
     "https://api.apify.com/v2/acts/piotrv1001~coupang-listings-scraper/"
+    "run-sync-get-dataset-items?timeout=280"
+)
+# asosiy qidiruvchi ishlamay qolsa (masalan, HTTP 429) — boshqa ishlab chiquvchining qidiruvchisi
+BACKUP_URL = (
+    "https://api.apify.com/v2/acts/memo23~coupang-scraper/"
     "run-sync-get-dataset-items?timeout=280"
 )
 TITLE_MAX = 300
@@ -171,34 +176,57 @@ def _post_json(url, payload, headers=None, timeout=60):
         raise HttpError(e.code, e.read().decode("utf-8", "replace")[:500]) from None
 
 
-def fetch_keyword(token, keyword, max_results=PER_KEYWORD):
-    """Apify orqali Coupang'da kalit so'z bo'yicha qidiradi (token sarlavhada, URL'da emas)."""
-    for attempt in (1, 2):
-        try:
-            data = _post_json(
-                APIFY_URL,
-                {"searchTerms": [keyword], "maxResults": max_results},
-                headers={"Authorization": f"Bearer {token}"},
-                timeout=330,  # Apify o'zi 300 s da 408 qaytaradi
-            )
-            break
-        except (HttpError, TimeoutError) as e:
-            slow = isinstance(e, TimeoutError) or e.code == 408
-            if not slow or attempt == 2:
-                if slow:
-                    raise RuntimeError("Apify juda sekin ishladi, keyinroq qayta urinib ko'ring") from None
-                raise
-            print("Apify sekin javob berdi, yana bir marta urinilmoqda...")
+def explain_failure(token, error, lines=6):
+    """Muvaffaqiyatsiz Apify run'ining aniq sababi (holati va log oxiri); topilmasa bo'sh matn."""
+    found = re.search(r"run ID: (\w+)", str(error))
+    if not found:
+        return ""
+    base = f"https://api.apify.com/v2/actor-runs/{found.group(1)}"
+
+    def get(url):
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.read().decode("utf-8", "replace")
+
+    try:
+        run = json.loads(get(base)).get("data") or {}
+        tail = [ln[:300] for ln in get(base + "/log").splitlines() if ln.strip()][-lines:]
+    except Exception as e:
+        return f"Apify logi o'qilmadi: {e}"
+    head = f"Apify: {run.get('status')} — {run.get('statusMessage') or 'izohsiz'}"
+    return "\n".join([head, *tail])
+
+
+def _run_actor(url, token, payload):
+    data = _post_json(url, payload, headers={"Authorization": f"Bearer {token}"},
+                      timeout=330)  # Apify o'zi 300 s da 408 qaytaradi
     if not isinstance(data, list):
         raise RuntimeError(f"Apify kutilmagan javob qaytardi: {str(data)[:200]}")
     return [normalize(i) for i in data if isinstance(i, dict)]
+
+
+def fetch_keyword(token, keyword, max_results=PER_KEYWORD):
+    """Coupang'da kalit so'z bo'yicha qidiradi (token sarlavhada, URL'da emas).
+    Asosiy qidiruvchi ishlamasa, zaxirasi bilan urinib ko'radi."""
+    try:
+        return _run_actor(APIFY_URL, token, {"searchTerms": [keyword], "maxResults": max_results})
+    except Exception as e:
+        print(f"  '{keyword}': asosiy qidiruvchi ishlamadi, zaxirasi sinab ko'riladi. {e}")
+        reason = explain_failure(token, e)
+        if reason:
+            print(reason)
+    try:
+        return _run_actor(BACKUP_URL, token, {"searchQueries": [keyword], "maxItems": max_results})
+    except Exception as e:
+        raise RuntimeError(f"zaxira ham ishlamadi: {e}\n{explain_failure(token, e)}".strip()) from None
 
 
 def normalize(item):
     """haketa/coupang-scraper maydonlarini bot ishlatadigan nomlarga o'tkazadi."""
     out = dict(item)
     for src, dst in (("salesPrice", "price"), ("currentPrice", "price"),
-                     ("originalPrice", "listPrice"), ("discountRate", "discountPercentage"),
+                     ("originalPrice", "listPrice"), ("basePrice", "listPrice"),
+                     ("productUrl", "url"), ("discountRate", "discountPercentage"),
                      ("discountPercent", "discountPercentage")):
         if out.get(src) is not None and out.get(dst) is None:
             out[dst] = out[src]

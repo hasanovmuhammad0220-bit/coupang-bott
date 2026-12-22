@@ -51,12 +51,37 @@ class TelegramRetryTests(unittest.TestCase):
 
 
 class ApifyRetryTests(unittest.TestCase):
-    def test_408_retried_once(self):
-        with mock.patch.object(coupang_bot, "_post_json",
-                               side_effect=[HttpError(408, "timeout"), [{"title": "x"}]]) as p:
-            self.assertEqual(coupang_bot.fetch_keyword("tok", "엔진오일"), [{"title": "x"}])
-        self.assertEqual(p.call_count, 2)
-        self.assertGreater(p.call_args.kwargs["timeout"], 300)
+    def test_backup_used_when_primary_fails(self):
+        backup = [{"title": "x", "productUrl": "https://c.com/1", "productId": "1",
+                   "price": 700, "basePrice": 1000, "discountRate": 30, "image": "https://i/1.jpg"}]
+        for err in (HttpError(408, "timeout"), HttpError(400, "run-failed"), TimeoutError()):
+            with mock.patch.object(coupang_bot, "_post_json", side_effect=[err, backup]) as p:
+                item = coupang_bot.fetch_keyword("tok", "엔진오일")[0]
+            self.assertEqual([c.args[0] for c in p.call_args_list],
+                             [coupang_bot.APIFY_URL, coupang_bot.BACKUP_URL])
+            self.assertGreater(p.call_args.kwargs["timeout"], 300)
+            caption = coupang_bot.format_caption(item)
+            for part in ("-30%", "1,000₩", "700₩", "https://c.com/1"):
+                self.assertIn(part, caption)
+
+    def test_both_failing_raises(self):
+        with mock.patch.object(coupang_bot, "_post_json", side_effect=HttpError(400, "x")):
+            with self.assertRaises(RuntimeError):
+                coupang_bot.fetch_keyword("tok", "엔진오일")
+
+    def test_backup_not_called_when_primary_works(self):
+        with mock.patch.object(coupang_bot, "_post_json", return_value=[]) as p:
+            coupang_bot.fetch_keyword("tok", "엔진오일")
+        self.assertEqual(p.call_count, 1)
+
+    def test_failure_reason_is_read_from_run(self):
+        pages = [b'{"data": {"status": "FAILED", "statusMessage": "HTTP 429"}}', b"a\n\nb\n"]
+        with mock.patch.object(coupang_bot.urllib.request, "urlopen") as u:
+            u.return_value.__enter__.return_value.read.side_effect = pages
+            text = coupang_bot.explain_failure("tok", "x (run ID: AbC1, status: FAILED)")
+        self.assertIn("HTTP 429", text)
+        self.assertTrue(text.endswith("a\nb"))
+        self.assertEqual(coupang_bot.explain_failure("tok", "boshqa xato"), "")
 
     def test_bearer_header_used(self):
         with mock.patch.object(coupang_bot, "_post_json", return_value=[]) as p:
